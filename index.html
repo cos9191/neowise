@@ -10,6 +10,20 @@
     button { padding: .4rem .8rem; font: inherit; }
     dd { margin: .25rem 0 1rem; }
     #draft { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #loading:not([hidden]) { display: flex; align-items: center; gap: .5rem; }
+    .spinner {
+      box-sizing: border-box;
+      width: 1rem;
+      height: 1rem;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: spin 750ms linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(1turn); } }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation: none; }
+    }
   </style>
 </head>
 <body>
@@ -20,7 +34,8 @@
     <button type="submit">Разобрать заявку</button>
   </form>
   <div aria-live="polite">
-    <p id="feedback"></p>
+    <p id="loading" hidden><span class="spinner" aria-hidden="true"></span>Разбираем заявку…</p>
+    <p id="feedback" hidden></p>
     <dl id="result" hidden>
       <dt>Тема</dt>
       <dd id="topic"></dd>
@@ -31,6 +46,7 @@
   <script type="module">
     const form = document.querySelector("form");
     const message = document.querySelector("#message");
+    const loading = document.querySelector("#loading");
     const feedback = document.querySelector("#feedback");
     const result = document.querySelector("#result");
     const topic = document.querySelector("#topic");
@@ -38,23 +54,40 @@
     const topicLabels = { delivery: "Доставка", pricing: "Стоимость", other: "Другое" };
     const invalidInputMessage = "Введите текст заявки.";
     const manualReviewMessage = "Не удалось подготовить черновик. Разберите заявку вручную.";
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
     let latestRequestId = 0;
+
+    function showWithAnimation(element) {
+      element.hidden = false;
+      if (reducedMotion.matches) return;
+
+      element.animate([
+        { opacity: 0, transform: "translateY(4px)" },
+        { opacity: 1, transform: "translateY(0)" },
+      ], { duration: 180, easing: "ease-out" });
+    }
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const requestId = ++latestRequestId;
       const text = message.value.trim();
+      loading.hidden = true;
+      loading.getAnimations().forEach((animation) => animation.cancel());
+      feedback.hidden = true;
       result.hidden = true;
       topic.textContent = "";
       draft.textContent = "";
 
       if (!text) {
         feedback.textContent = invalidInputMessage;
+        feedback.hidden = false;
         message.focus();
         return;
       }
 
-      feedback.textContent = "Разбираем заявку…";
+      const loadingTimer = setTimeout(() => {
+        if (requestId === latestRequestId) showWithAnimation(loading);
+      }, 150);
       let reply;
       let outcome;
       try {
@@ -66,21 +99,35 @@
         outcome = await reply.json();
       } catch {
         // A missing or unreadable response also requires manual review.
+      } finally {
+        clearTimeout(loadingTimer);
       }
 
       if (requestId !== latestRequestId) return;
+      if (!loading.hidden && !reducedMotion.matches) {
+        const fadeOut = loading.animate([
+          { opacity: getComputedStyle(loading).opacity },
+          { opacity: 0 },
+        ], { duration: 100, easing: "ease-in", fill: "forwards" });
+
+        // A new submission can cancel the transition while we wait.
+        await fadeOut.finished.catch(() => {});
+        fadeOut.cancel();
+        if (requestId !== latestRequestId) return;
+      }
+      loading.hidden = true;
 
       if (reply?.ok && outcome?.status === "ready") {
         topic.textContent = topicLabels[outcome.topic];
         draft.textContent = outcome.draft;
-        result.hidden = false;
-        feedback.textContent = "";
-      } else if (reply?.status === 400 && outcome?.status === "invalid_input") {
-        feedback.textContent = invalidInputMessage;
-        message.focus();
-      } else {
-        feedback.textContent = manualReviewMessage;
+        showWithAnimation(result);
+        return;
       }
+
+      const invalidInput = reply?.status === 400 && outcome?.status === "invalid_input";
+      feedback.textContent = invalidInput ? invalidInputMessage : manualReviewMessage;
+      showWithAnimation(feedback);
+      if (invalidInput) message.focus();
     });
   </script>
 </body>
